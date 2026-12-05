@@ -18,7 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let kHeat = "heatPolicy"
     private let kHeatCeiling = "heatCeilingCelsius"
     private let kDidRegisterLogin = "didRegisterLoginItem"
-    // Key string kept from the first version so an existing setting survives.
+    // Holds the last personal hotspot joined through the app. Key string kept
+    // from the first version so an existing setting survives.
     private let kNetwork = "hotspotSSID"
     // Written on every auto-off so the menu can say why it happened.
     private let kLastTripReason = "lastTripReason"
@@ -45,7 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         heatPolicies.first { $0.code == code }?.policy ?? .serious(afterMinutes: 0)
     }
 
-    /// Default network to switch to; `nil` when unset or blank.
+    /// The network proposed on the next switch: the personal hotspot last
+    /// joined through the app, or the name typed in via the menu. `nil` when
+    /// unset or blank.
     private var preferredNetwork: String? {
         let value = defaults.string(forKey: kNetwork)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -440,8 +443,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Asked on a switch to "sleep disabled": staying awake usually means
     /// working away from the desk, where the uplink changes too.
     ///
-    /// Three answers, because the stored network is a default and not a rule:
-    /// join it, pick another one, or stay put.
+    /// Three answers: join the stored network — the hotspot joined last
+    /// time — pick another one, or stay put. A hotspot that gets joined is
+    /// what the next switch proposes; any other network is a one-off.
     private func offerNetworkSwitch() {
         let alert = NSAlert()
         alert.alertStyle = .informational
@@ -465,11 +469,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let name = configured {
                 joinNetwork(named: name)
             } else {
-                // Nothing set yet, so remember what gets picked.
-                offerNetworkChoice(rememberPick: true)
+                offerNetworkChoice()
             }
         case .alertSecondButtonReturn where configured != nil:
-            offerNetworkChoice(rememberPick: false)
+            offerNetworkChoice()
         default:
             break
         }
@@ -477,7 +480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Reads the Wi-Fi menu, then lets the user pick from it. The menu read
     /// blocks, hence the background queue.
-    private func offerNetworkChoice(rememberPick: Bool) {
+    private func offerNetworkChoice() {
         DispatchQueue.global(qos: .userInitiated).async {
             let result = WiFiMenu.availableNetworks()
             DispatchQueue.main.async {
@@ -488,7 +491,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         return
                     }
                     guard let pick = self.askToPick(from: networks) else { return }
-                    if rememberPick { self.defaults.set(pick, forKey: self.kNetwork) }
                     self.joinNetwork(named: pick)
                 case .failure(let error):
                     self.showNetworkFailureAlert(name: nil, error: error)
@@ -504,6 +506,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = "Pick the network to join."
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
         popup.addItems(withTitles: networks)
+        // Start on the hotspot joined last time, when the menu lists it.
+        if let last = preferredNetwork,
+           let index = networks.firstIndex(where: { $0.caseInsensitiveCompare(last) == .orderedSame }) {
+            popup.selectItem(at: index)
+        }
         alert.accessoryView = popup
         alert.addButton(withTitle: "Switch")
         alert.addButton(withTitle: "Cancel")
@@ -549,11 +556,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Connecting itself is left to macOS: a sleeping personal hotspot is woken
     /// first, so the link comes up seconds after the press. The menu bar shows
     /// the result, which is why no confirmation is polled here.
+    ///
+    /// A successful press on a personal hotspot stores the name, so the
+    /// hotspot used last is the one the next switch proposes. Other networks
+    /// and failed presses leave the stored name be.
     private func joinNetwork(named name: String) {
         DispatchQueue.global(qos: .userInitiated).async {
             let result = WiFiMenu.join(name: name)
             DispatchQueue.main.async {
-                if case .failure(let error) = result {
+                switch result {
+                case .success(let isHotspot):
+                    if isHotspot { self.defaults.set(name, forKey: self.kNetwork) }
+                case .failure(let error):
                     self.showNetworkFailureAlert(name: name, error: error)
                 }
             }

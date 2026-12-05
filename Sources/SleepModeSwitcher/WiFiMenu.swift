@@ -47,10 +47,13 @@ enum WiFiMenu {
 
     /// Opens the Wi-Fi menu and presses the entry for `name`. Blocks for a few
     /// seconds — call off the main thread.
-    static func join(name: String) -> Result<Void, MenuError> {
+    ///
+    /// Succeeds with whether the entry is a personal hotspot, which is what
+    /// decides if the caller remembers it.
+    static func join(name: String) -> Result<Bool, MenuError> {
         let opened = openPanel()
         guard case .success(let menu) = opened else {
-            return opened.map { _ in () }
+            return opened.map { _ in false }
         }
 
         // Network rows stream in after the panel itself, a sleeping personal
@@ -62,10 +65,10 @@ enum WiFiMenu {
                 // Pressing a checked entry would disconnect it.
                 guard !entry.isConnected else {
                     closeMenu(menu.item)
-                    return .success(())
+                    return .success(entry.isHotspot)
                 }
                 if AXUIElementPerformAction(entry.element, kAXPressAction as CFString) == .success {
-                    return .success(())
+                    return .success(entry.isHotspot)
                 }
                 closeMenu(menu.item)
                 return .failure(.pressFailed("The entry \"\(name)\" could not be pressed."))
@@ -175,6 +178,7 @@ enum WiFiMenu {
         let element: AXUIElement
         let name: String
         let isConnected: Bool
+        let isHotspot: Bool
     }
 
     /// Every network row in the panel, identified by the `wifi-network-` prefix
@@ -186,12 +190,25 @@ enum WiFiMenu {
             if let ident = identifier(of: child), ident.hasPrefix(networkPrefix) {
                 let name = String(ident.dropFirst(networkPrefix.count))
                 if !name.isEmpty {
-                    found.append(Entry(element: child, name: name, isConnected: isChecked(child)))
+                    found.append(Entry(element: child, name: name, isConnected: isChecked(child),
+                                       isHotspot: isHotspot(child, name: name)))
                 }
             }
             found.append(contentsOf: networkEntries(in: child, depth: depth + 1))
         }
         return found
+    }
+
+    /// Whether the row is a personal hotspot. Nothing unlocalized says so —
+    /// no identifier, no subrole — only the description does ("MyAI,
+    /// Persönlicher Hotspot, 3 Balken"), so this is the one place that reads
+    /// it. "hotspot" covers the German and English wording; under a system
+    /// language that words it differently no row counts as one. The name is
+    /// cut off first, so a network merely called "Café Hotspot" is not one.
+    private static func isHotspot(_ element: AXUIElement, name: String) -> Bool {
+        guard var text = string(of: element, kAXDescriptionAttribute as String) else { return false }
+        if text.hasPrefix(name) { text.removeFirst(name.count) }
+        return text.range(of: "hotspot", options: .caseInsensitive) != nil
     }
 
     private static func isChecked(_ element: AXUIElement) -> Bool {
